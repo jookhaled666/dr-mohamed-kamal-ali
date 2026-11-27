@@ -10,11 +10,11 @@ interface AmbientMusicPlayerProps {
 
 /**
  * Luxury Reception Ambient Music Player
- * - Automatically starts with a gentle fade-in on the visitor's first interaction
- *   (touch/scroll on mobile, click/tap/key on desktop) to respect browser autoplay policies.
- * - Uses `/audio/reception-music.mp3` if present in `public/audio/`.
- * - Falls back seamlessly to a built-in, copyright-free warm ambient soundscape
- *   synthesized via Web Audio API so reception music works immediately out of the box.
+ * - Preloads `/audio/reception-music.mp3` immediately on mount for 0ms latency.
+ * - Attempts instant playback on load; if blocked by browser autoplay policy,
+ *   keeps active listeners across pointer/touch/click/key/wheel until playback
+ *   actually succeeds (never disarming early on non-activating events like wheel).
+ * - Smooth, immediate fade-in without abrupt spikes.
  */
 export function AmbientMusicPlayer({
   lang = 'ar',
@@ -22,18 +22,20 @@ export function AmbientMusicPlayer({
 }: AmbientMusicPlayerProps) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [userMuted, setUserMuted] = useState(false);
-  const [hasInteracted, setHasInteracted] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const mp3AvailableRef = useRef<boolean | null>(null);
+  const userMutedRef = useRef(false);
+  const isPlayingRef = useRef(false);
+  const isAttemptingRef = useRef(false);
   const fadeIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Web Audio API fallback refs
+  // Web Audio API fallback refs (used only if external MP3 cannot load)
   const audioCtxRef = useRef<AudioContext | null>(null);
   const masterGainRef = useRef<GainNode | null>(null);
   const synthNodesRef = useRef<{ stop: () => void } | null>(null);
+  const useSynthFallbackRef = useRef(false);
 
-  const TARGET_VOLUME = 0.25;
+  const TARGET_VOLUME = 0.28;
 
   const stopFade = () => {
     if (fadeIntervalRef.current) {
@@ -42,11 +44,11 @@ export function AmbientMusicPlayer({
     }
   };
 
-  // Start warm, calm ambient pad using Web Audio API (fallback if no MP3 file exists)
   const startAmbientSynth = useCallback(() => {
     try {
       const AudioContextClass =
-        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioContextClass) return false;
 
       if (!audioCtxRef.current) {
@@ -54,18 +56,18 @@ export function AmbientMusicPlayer({
       }
       const ctx = audioCtxRef.current;
       if (ctx.state === 'suspended') {
-        ctx.resume();
+        ctx.resume().catch(() => {});
       }
 
       if (synthNodesRef.current && masterGainRef.current) {
         masterGainRef.current.gain.cancelScheduledValues(ctx.currentTime);
-        masterGainRef.current.gain.setTargetAtTime(0.14, ctx.currentTime, 1.2);
+        masterGainRef.current.gain.setTargetAtTime(0.14, ctx.currentTime, 0.3);
         return true;
       }
 
       const masterGain = ctx.createGain();
-      masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
-      masterGain.gain.setTargetAtTime(0.14, ctx.currentTime, 1.5);
+      masterGain.gain.setValueAtTime(0.02, ctx.currentTime);
+      masterGain.gain.setTargetAtTime(0.14, ctx.currentTime, 0.45);
 
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
@@ -76,7 +78,6 @@ export function AmbientMusicPlayer({
       masterGain.connect(ctx.destination);
       masterGainRef.current = masterGain;
 
-      // Warm Dmaj9 ambient chord frequencies (Hz): D3, A3, E4, F#4, C#5
       const freqs = [146.83, 220.0, 329.63, 369.99, 554.37];
       const oscillators: OscillatorNode[] = [];
       const lfos: OscillatorNode[] = [];
@@ -86,12 +87,9 @@ export function AmbientMusicPlayer({
         const oscGain = ctx.createGain();
         osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
         osc.frequency.setValueAtTime(freq, ctx.currentTime);
-        // Subtle detune for lush spa warmth
         osc.detune.setValueAtTime((idx - 2) * 3.5, ctx.currentTime);
-
         oscGain.gain.setValueAtTime(idx === 0 ? 0.28 : 0.14, ctx.currentTime);
 
-        // Slow breathing LFO per voice
         const lfo = ctx.createOscillator();
         const lfoGain = ctx.createGain();
         lfo.type = 'sine';
@@ -100,7 +98,6 @@ export function AmbientMusicPlayer({
 
         lfo.connect(lfoGain);
         lfoGain.connect(oscGain.gain);
-
         osc.connect(oscGain);
         oscGain.connect(filter);
 
@@ -122,7 +119,7 @@ export function AmbientMusicPlayer({
         },
       };
 
-      return true;
+      return ctx.state === 'running';
     } catch {
       return false;
     }
@@ -133,135 +130,150 @@ export function AmbientMusicPlayer({
     const gain = masterGainRef.current;
     if (ctx && gain) {
       gain.gain.cancelScheduledValues(ctx.currentTime);
-      gain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.35);
+      gain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.2);
     }
   }, []);
 
-  // Check if custom MP3 file exists in /public/audio/
-  useEffect(() => {
-    let cancelled = false;
-    fetch(src, { method: 'HEAD' })
-      .then((res) => {
-        if (!cancelled) {
-          mp3AvailableRef.current = res.ok;
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          mp3AvailableRef.current = false;
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [src]);
-
-  const startPlayback = useCallback(async () => {
+  const startPlayback = useCallback(async (): Promise<boolean> => {
+    if (isPlayingRef.current || isAttemptingRef.current) return isPlayingRef.current;
+    isAttemptingRef.current = true;
     stopFade();
 
-    // If MP3 exists (or not yet checked, try MP3 first if available)
-    if (mp3AvailableRef.current !== false) {
-      if (!audioRef.current) {
-        const audio = new Audio(src);
-        audio.loop = true;
-        audio.preload = 'auto';
-        audio.volume = 0;
-        audioRef.current = audio;
-      }
-
-      const audio = audioRef.current;
-      try {
-        audio.volume = 0;
+    try {
+      if (!useSynthFallbackRef.current && audioRef.current) {
+        const audio = audioRef.current;
+        audio.volume = 0.08; // Immediately audible on start, then smooth fade to TARGET_VOLUME
         await audio.play();
-        mp3AvailableRef.current = true;
+
+        isPlayingRef.current = true;
         setIsPlaying(true);
 
-        // Smooth fade-in
         fadeIntervalRef.current = setInterval(() => {
           if (!audioRef.current) return stopFade();
-          if (audioRef.current.volume < TARGET_VOLUME - 0.02) {
-            audioRef.current.volume = Math.min(TARGET_VOLUME, audioRef.current.volume + 0.02);
+          if (audioRef.current.volume < TARGET_VOLUME - 0.03) {
+            audioRef.current.volume = Math.min(TARGET_VOLUME, audioRef.current.volume + 0.04);
           } else {
             audioRef.current.volume = TARGET_VOLUME;
             stopFade();
           }
-        }, 80);
-        return;
-      } catch {
-        // If MP3 failed to load (e.g. 404), fall back to built-in ambient synth
-        mp3AvailableRef.current = false;
-      }
-    }
+        }, 50);
 
-    // Fallback: Built-in luxury ambient soundscape
-    const started = startAmbientSynth();
-    if (started) {
-      setIsPlaying(true);
+        return true;
+      }
+
+      if (useSynthFallbackRef.current) {
+        const started = startAmbientSynth();
+        if (started) {
+          isPlayingRef.current = true;
+          setIsPlaying(true);
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      isAttemptingRef.current = false;
     }
-  }, [src, startAmbientSynth]);
+  }, [startAmbientSynth]);
 
   const stopPlayback = useCallback(() => {
     stopFade();
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+
     if (audioRef.current && !audioRef.current.paused) {
       const audio = audioRef.current;
       fadeIntervalRef.current = setInterval(() => {
-        if (audio.volume > 0.03) {
-          audio.volume = Math.max(0, audio.volume - 0.03);
+        if (audio.volume > 0.04) {
+          audio.volume = Math.max(0, audio.volume - 0.05);
         } else {
           audio.volume = 0;
           audio.pause();
           stopFade();
         }
-      }, 50);
+      }, 35);
     }
     pauseAmbientSynth();
-    setIsPlaying(false);
   }, [pauseAmbientSynth]);
 
-  // Auto-start on first user interaction (scroll-touch on mobile, click/tap/key on desktop)
+  // Pre-buffer MP3 immediately on mount & try auto-play + unlock on first valid user gesture
   useEffect(() => {
-    const savedMute = typeof window !== 'undefined' && sessionStorage.getItem('clinic_music_muted') === '1';
+    const savedMute =
+      typeof window !== 'undefined' && sessionStorage.getItem('clinic_music_muted') === '1';
     if (savedMute) {
+      userMutedRef.current = true;
       setUserMuted(true);
-      return;
     }
 
-    const handleFirstInteraction = () => {
-      if (hasInteracted || userMuted) return;
-      setHasInteracted(true);
-      startPlayback();
+    const audio = new Audio(src);
+    audio.loop = true;
+    audio.preload = 'auto';
+    audio.volume = 0.08;
+    audioRef.current = audio;
+
+    const handleAudioError = () => {
+      useSynthFallbackRef.current = true;
+    };
+    audio.addEventListener('error', handleAudioError);
+
+    // Start pre-buffering immediately (non-blocking)
+    audio.load();
+
+    const unlockEvents = ['pointerdown', 'touchstart', 'touchend', 'mousedown', 'click', 'keydown', 'wheel'];
+
+    const removeUnlockListeners = () => {
+      unlockEvents.forEach((ev) => window.removeEventListener(ev, tryUnlockAndPlay, true));
     };
 
-    const events = ['pointerdown', 'touchstart', 'click', 'keydown'];
-    events.forEach((ev) => window.addEventListener(ev, handleFirstInteraction, { once: true, passive: true }));
+    async function tryUnlockAndPlay(e?: Event) {
+      if (userMutedRef.current || isPlayingRef.current) {
+        if (isPlayingRef.current) removeUnlockListeners();
+        return;
+      }
+      // If user clicked the music toggle itself, let toggleMusic handle it
+      if (e && (e.target as HTMLElement | null)?.closest('[data-music-toggle="true"]')) {
+        return;
+      }
+      const ok = await startPlayback();
+      if (ok) {
+        removeUnlockListeners();
+      }
+    }
 
-    return () => {
-      events.forEach((ev) => window.removeEventListener(ev, handleFirstInteraction));
-    };
-  }, [hasInteracted, userMuted, startPlayback]);
+    if (!savedMute) {
+      // Attempt immediate playback first (works on browsers allowing autoplay)
+      tryUnlockAndPlay();
 
-  // Pause gracefully when browser tab is hidden
-  useEffect(() => {
+      // Keep listeners active until play() genuinely succeeds
+      unlockEvents.forEach((ev) =>
+        window.addEventListener(ev, tryUnlockAndPlay, { capture: true, passive: true })
+      );
+    }
+
+    // Pause cleanly when switching tabs; resume on return if active
     const handleVisibility = () => {
-      if (document.hidden && isPlaying) {
-        stopPlayback();
-      } else if (!document.hidden && hasInteracted && !userMuted) {
+      if (document.hidden && isPlayingRef.current) {
+        stopFade();
+        if (audioRef.current && !audioRef.current.paused) {
+          audioRef.current.pause();
+        }
+        pauseAmbientSynth();
+        isPlayingRef.current = false;
+        setIsPlaying(false);
+      } else if (!document.hidden && !userMutedRef.current && !isPlayingRef.current) {
         startPlayback();
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
-    return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [isPlaying, hasInteracted, userMuted, startPlayback, stopPlayback]);
 
-  // Cleanup on unmount
-  useEffect(() => {
     return () => {
+      removeUnlockListeners();
+      document.removeEventListener('visibilitychange', handleVisibility);
+      audio.removeEventListener('error', handleAudioError);
       stopFade();
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
-      }
+      audio.pause();
+      audioRef.current = null;
       if (synthNodesRef.current) {
         synthNodesRef.current.stop();
       }
@@ -269,41 +281,49 @@ export function AmbientMusicPlayer({
         audioCtxRef.current.close().catch(() => {});
       }
     };
-  }, []);
+  }, [src, startPlayback, pauseAmbientSynth]);
 
-  const toggleMusic = () => {
-    setHasInteracted(true);
-    if (isPlaying) {
+  const toggleMusic = async () => {
+    if (isPlayingRef.current) {
+      userMutedRef.current = true;
       setUserMuted(true);
       if (typeof window !== 'undefined') sessionStorage.setItem('clinic_music_muted', '1');
       stopPlayback();
     } else {
+      userMutedRef.current = false;
       setUserMuted(false);
       if (typeof window !== 'undefined') sessionStorage.removeItem('clinic_music_muted');
-      startPlayback();
+      await startPlayback();
     }
   };
 
-  const label = lang === 'ar'
-    ? (isPlaying ? 'إيقاف موسيقى الاستقبال' : 'تشغيل موسيقى الاستقبال')
-    : (isPlaying ? 'Mute Reception Music' : 'Play Reception Music');
+  const label =
+    lang === 'ar'
+      ? isPlaying
+        ? 'إيقاف موسيقى الاستقبال'
+        : 'تشغيل موسيقى الاستقبال'
+      : isPlaying
+      ? 'Mute Reception Music'
+      : 'Play Reception Music';
 
   return (
     <button
       type="button"
+      data-music-toggle="true"
       onClick={toggleMusic}
       aria-label={label}
       title={label}
-      className={`fixed top-3 end-3 sm:top-4 sm:end-5 z-50 flex items-center gap-2 px-3 py-2 rounded-full backdrop-blur-2xl border transition-all duration-300 shadow-[0_8px_24px_rgba(0,0,0,0.28)] cursor-pointer select-none ${
+      className={`fixed top-3 end-3 sm:top-4 sm:end-5 z-50 flex items-center gap-2 px-3 py-2 rounded-full backdrop-blur-md border transition-colors duration-200 shadow-[0_6px_20px_rgba(0,0,0,0.28)] cursor-pointer select-none ${
         isPlaying
-          ? 'bg-[#1a73e8]/25 border-[#8ab4f8]/50 text-white hover:bg-[#1a73e8]/35'
-          : 'bg-[#131314]/75 border-white/20 text-gray-300 hover:bg-[#131314]/90 hover:text-white'
+          ? 'bg-[#1a73e8]/30 border-[#8ab4f8]/50 text-white hover:bg-[#1a73e8]/45'
+          : userMuted
+          ? 'bg-[#131314]/80 border-white/20 text-gray-300 hover:bg-[#131314]/95 hover:text-white'
+          : 'bg-[#1a73e8]/20 border-[#8ab4f8]/60 text-white hover:bg-[#1a73e8]/35'
       }`}
     >
       {isPlaying ? (
         <>
           <Volume2 className="w-4 h-4 text-[#8ab4f8] shrink-0" />
-          {/* Subtle animated equalizer bars */}
           <span className="flex items-end gap-[2px] h-3" aria-hidden="true">
             <span className="w-[2px] bg-[#8ab4f8] rounded-full animate-[pulse_0.9s_ease-in-out_infinite] h-2" />
             <span className="w-[2px] bg-[#8ab4f8] rounded-full animate-[pulse_0.6s_ease-in-out_infinite_0.2s] h-3" />
@@ -315,17 +335,22 @@ export function AmbientMusicPlayer({
         </>
       ) : (
         <>
-          {hasInteracted ? (
+          {userMuted ? (
             <VolumeX className="w-4 h-4 text-gray-400 shrink-0" />
           ) : (
-            <Music className="w-4 h-4 text-[#8ab4f8] shrink-0" />
+            <Music className="w-4 h-4 text-[#8ab4f8] animate-pulse shrink-0" />
           )}
-          <span className="hidden md:inline text-[11px] font-medium text-gray-300">
-            {lang === 'ar' ? (hasInteracted ? 'الصوت مكتوم' : 'موسيقى الاستقبال') : (hasInteracted ? 'Muted' : 'Reception Audio')}
+          <span className="hidden md:inline text-[11px] font-medium text-gray-200">
+            {lang === 'ar'
+              ? userMuted
+                ? 'الصوت مكتوم'
+                : 'تشغيل الموسيقى'
+              : userMuted
+              ? 'Muted'
+              : 'Play Music'}
           </span>
         </>
       )}
     </button>
   );
 }
-

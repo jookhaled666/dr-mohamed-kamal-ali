@@ -31,17 +31,19 @@ function AnimatedLucideIcon({
   Icon, 
   size = 19, 
   strokeWidth = 2,
-  className 
+  className,
+  animateEnabled = true
 }: { 
   Icon: LucideIcon; 
   size?: number; 
   strokeWidth?: number;
   className?: string;
+  animateEnabled?: boolean;
 }) {
   const iconRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
-    if (!iconRef.current) return;
+    if (!iconRef.current || !animateEnabled) return;
 
     const svgElements = iconRef.current.querySelectorAll(
       'svg path, svg circle, svg polyline, svg line, svg rect, svg polygon'
@@ -65,7 +67,7 @@ function AnimatedLucideIcon({
         anim.pause();
       }
     };
-  }, []);
+  }, [animateEnabled]);
 
   return (
     <span ref={iconRef} className="inline-flex items-center justify-center pointer-events-none">
@@ -172,6 +174,7 @@ export function AnimatedSocialIcons({
                   Icon={Icon}
                   size={iconSize}
                   strokeWidth={2}
+                  animateEnabled={active}
                   className="text-white transition-all group-hover:scale-110 drop-shadow-sm" 
                 />
                 {badge && (
@@ -190,16 +193,14 @@ export function AnimatedSocialIcons({
                 key={index}
                 className="relative group shrink-0"
                 animate={{
-                  filter: active ? "blur(0px)" : "blur(4px)",
-                  scale: active ? 1 : 0.6,
-                  rotate: active ? 0 : -25,
+                  scale: active ? 1 : 0.7,
                   opacity: active ? 1 : 0,
                 }}
                 transition={{
                   type: "spring",
-                  stiffness: 450,
+                  stiffness: 420,
                   damping: 28,
-                  delay: active ? index * 0.03 : 0,
+                  delay: active ? index * 0.025 : 0,
                 }}
               >
                 {/* Floating Tooltip for mobile & desktop */}

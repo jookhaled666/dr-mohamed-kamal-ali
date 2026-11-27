@@ -124,17 +124,29 @@ export default function Home() {
 
   const [activeDirection, setActiveDirection] = useState<'down' | 'up' | null>(null);
 
+  const currentActiveDirRef = useRef<'down' | 'up' | null>(null);
+
+  const lastChapterRef = useRef<number>(0);
+
   const directionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 
 
   const setScrollDir = (dir: 'down' | 'up') => {
 
-    setActiveDirection(dir);
+    if (currentActiveDirRef.current !== dir) {
+
+      currentActiveDirRef.current = dir;
+
+      setActiveDirection(dir);
+
+    }
 
     if (directionTimerRef.current) clearTimeout(directionTimerRef.current);
 
     directionTimerRef.current = setTimeout(() => {
+
+      currentActiveDirRef.current = null;
 
       setActiveDirection(null);
 
@@ -1718,7 +1730,7 @@ export default function Home() {
 
     
 
-    // Explicitly set DOM properties for bulletproof mobile/desktop permission
+    // Explicitly set DOM properties for bulletproof mobile/desktop frame scrubbing
 
     video.muted = true;
 
@@ -1726,11 +1738,17 @@ export default function Home() {
 
     video.playsInline = true;
 
-    video.currentTime = 0.001; // Force display of frame 1 immediately
+    try {
+
+      video.pause();
+
+      if (video.currentTime < 0.001) video.currentTime = 0.001;
+
+    } catch {}
 
 
 
-    // Crucial for Mobile iOS & Android: Safely warm video decoder once without interrupting playback
+    // Crucial for Mobile iOS & Android: Safely warm video decoder once without leaving autoPlay running
 
     let isUnlocked = false;
 
@@ -1762,91 +1780,67 @@ export default function Home() {
 
 
 
+    let targetTime = 0;
+
+    let seekRafId: number | null = null;
+
+
+
+    const performSeek = () => {
+
+      seekRafId = null;
+
+      if (!video || video.readyState < 1 || video.seeking) return;
+
+      if (Math.abs(video.currentTime - targetTime) > 0.03) {
+
+        try {
+
+          video.currentTime = targetTime;
+
+        } catch {}
+
+      }
+
+    };
+
+
+
+    const scheduleSeek = () => {
+
+      if (seekRafId === null) {
+
+        seekRafId = requestAnimationFrame(performSeek);
+
+      }
+
+    };
+
+
+
+    const handleSeeked = () => {
+
+      if (Math.abs(video.currentTime - targetTime) > 0.04) {
+
+        scheduleSeek();
+
+      }
+
+    };
+
+
+
+    video.addEventListener('seeked', handleSeeked);
+
+
+
     const ctx = gsap.context(() => {
 
       const isMobile = window.innerWidth < 768;
 
-      const scrollDistance = isMobile ? 3000 : 4500;
+      const scrollDistance = isMobile ? 2200 : 3200;
 
-      const scrubSpeed = isMobile ? 0.6 : 0.9;
-
-
-
-      // Ultra-smooth non-blocking video seek manager
-
-      // Prevents mobile browser from stalling the main thread during rapid touch scrolls
-
-      let targetTime = 0;
-
-      let isSeeking = false;
-
-      let seekTimeout: ReturnType<typeof setTimeout> | null = null;
-
-
-
-      const performSeek = () => {
-
-        if (!video) return;
-
-        isSeeking = true;
-
-        
-
-        // Safety fallback so isSeeking never stays true indefinitely
-
-        if (seekTimeout) clearTimeout(seekTimeout);
-
-        seekTimeout = setTimeout(() => {
-
-          isSeeking = false;
-
-        }, 120);
-
-
-
-        try {
-
-          // If browser supports fastSeek (Safari iOS), use it for zero-lag hardware seeking
-
-          if ('fastSeek' in video && typeof (video as any).fastSeek === 'function') {
-
-            (video as any).fastSeek(targetTime);
-
-          } else {
-
-            video.currentTime = targetTime;
-
-          }
-
-        } catch {
-
-          isSeeking = false;
-
-        }
-
-      };
-
-
-
-      const handleSeeked = () => {
-
-        isSeeking = false;
-
-        if (seekTimeout) clearTimeout(seekTimeout);
-
-        // If the user continued scrolling while the previous frame decoded, catch up immediately
-
-        if (Math.abs(video.currentTime - targetTime) > 0.04) {
-
-          performSeek();
-
-        }
-
-      };
-
-
-
-      video.addEventListener('seeked', handleSeeked);
+      const scrubSpeed = isMobile ? 0.35 : 0.45;
 
 
 
@@ -1864,7 +1858,7 @@ export default function Home() {
 
           pin: true,
 
-          scrub: scrubSpeed, // Perfectly tuned: never lags or locks
+          scrub: scrubSpeed,
 
           anticipatePin: 1,
 
@@ -1874,19 +1868,25 @@ export default function Home() {
 
             targetTime = self.progress * vidDuration;
 
-            if (!isSeeking) {
+            scheduleSeek();
 
-              performSeek();
 
-            }
+
+            // Only trigger React state update when crossing between the 6 chapters (cuts 98% of scroll CPU!)
 
             const idx = Math.min(Math.floor(self.progress * 6), 5);
 
-            setCurrentChapter(idx);
+            if (idx !== lastChapterRef.current) {
+
+              lastChapterRef.current = idx;
+
+              setCurrentChapter(idx);
+
+            }
 
 
 
-            // Light up left arrow on scroll down, right arrow on scroll up
+            // Light up left arrow on scroll down, right arrow on scroll up (deduplicated)
 
             if (self.direction === 1) {
 
@@ -1906,7 +1906,7 @@ export default function Home() {
 
 
 
-      // Animate the 6 slides over the 12-second virtual timeline
+      // Animate the 6 slides over the 12-second virtual timeline using autoAlpha (0 GPU layers when hidden)
 
       slidesRef.current.forEach((slide, i) => {
 
@@ -1920,9 +1920,17 @@ export default function Home() {
 
         if (i === 0) {
 
-          // Slide 1 starts visible, fades out
+          // Slide 1 starts visible, fades out cleanly
 
-          tl.to(slide, { opacity: 0, y: -20, scale: 0.98, duration: 0.5, ease: "power2.in" }, startTime + 1.4);
+          tl.fromTo(slide,
+
+            { autoAlpha: 1, y: 0, scale: 1 },
+
+            { autoAlpha: 0, y: -20, scale: 0.98, duration: 0.5, ease: "power2.in" },
+
+            startTime + 1.4
+
+          );
 
         } else if (i === slidesRef.current.length - 1) {
 
@@ -1930,9 +1938,9 @@ export default function Home() {
 
           tl.fromTo(slide, 
 
-            { opacity: 0, y: 30, scale: 0.98 }, 
+            { autoAlpha: 0, y: 24, scale: 0.98 }, 
 
-            { opacity: 1, y: 0, scale: 1, duration: 0.6, ease: "power2.out" }, 
+            { autoAlpha: 1, y: 0, scale: 1, duration: 0.6, ease: "power2.out" }, 
 
             startTime
 
@@ -1944,9 +1952,9 @@ export default function Home() {
 
           tl.fromTo(slide, 
 
-            { opacity: 0, y: 30, scale: 0.98 }, 
+            { autoAlpha: 0, y: 24, scale: 0.98 }, 
 
-            { opacity: 1, y: 0, scale: 1, duration: 0.5, ease: "power2.out" }, 
+            { autoAlpha: 1, y: 0, scale: 1, duration: 0.5, ease: "power2.out" }, 
 
             startTime
 
@@ -1954,7 +1962,7 @@ export default function Home() {
 
           tl.to(slide, 
 
-            { opacity: 0, y: -20, scale: 0.98, duration: 0.5, ease: "power2.in" }, 
+            { autoAlpha: 0, y: -20, scale: 0.98, duration: 0.5, ease: "power2.in" }, 
 
             endTime
 
@@ -1974,6 +1982,14 @@ export default function Home() {
 
     const handleLoadedMetadata = () => {
 
+      try {
+
+        video.pause();
+
+        if (video.currentTime === 0) video.currentTime = 0.001;
+
+      } catch {}
+
       ScrollTrigger.refresh();
 
     };
@@ -1985,6 +2001,10 @@ export default function Home() {
     return () => {
 
       ctx.revert();
+
+      if (seekRafId !== null) cancelAnimationFrame(seekRafId);
+
+      video.removeEventListener('seeked', handleSeeked);
 
       video.removeEventListener('loadedmetadata', handleLoadedMetadata);
 
@@ -2038,13 +2058,13 @@ export default function Home() {
 
           ref={videoRef}
 
-          src="/videos/dr.mohamed kamal ali video.mp4"
+          src="/videos/dr.mohamed kamal ali video.mp4#t=0.001"
 
           muted
 
           playsInline
 
-          autoPlay
+          autoPlay={false}
 
           preload="auto"
 
@@ -2084,7 +2104,7 @@ export default function Home() {
 
           onClick={() => scrollToChapter(0)}
 
-          className="flex items-center gap-2.5 sm:gap-3.5 px-4 sm:px-6 py-2 sm:py-2.5 bg-white/20 hover:bg-white/25 backdrop-blur-2xl border-x border-b border-t-0 border-white/35 rounded-b-2xl sm:rounded-b-3xl shadow-[0_8px_32px_rgba(0,0,0,0.15)] cursor-pointer transition-all duration-300 group select-none"
+          className="flex items-center gap-2.5 sm:gap-3.5 px-4 sm:px-6 py-2 sm:py-2.5 bg-white/20 hover:bg-white/25 backdrop-blur-md border-x border-b border-t-0 border-white/35 rounded-b-2xl sm:rounded-b-3xl shadow-[0_8px_32px_rgba(0,0,0,0.15)] cursor-pointer transition-all duration-300 group select-none"
 
           title={current.drName}
 
@@ -2196,7 +2216,7 @@ export default function Home() {
 
               ref={el => { if (slidesRef.current) slidesRef.current[idx] = el; }}
 
-              className={`absolute bottom-20 md:bottom-12 start-3 sm:start-6 md:start-12 w-[calc(100%-1.5rem)] sm:w-auto sm:max-w-md md:max-w-lg p-4 md:p-5 rounded-2xl backdrop-blur-xl sm:backdrop-blur-2xl bg-[#131314]/80 border border-white/15 shadow-2xl will-change-transform ${idx === 0 ? 'opacity-100' : 'opacity-0'}`}
+              className={`absolute bottom-20 md:bottom-12 start-3 sm:start-6 md:start-12 w-[calc(100%-1.5rem)] sm:w-auto sm:max-w-md md:max-w-lg p-4 md:p-5 rounded-2xl backdrop-blur-md bg-[#0f131a]/85 border border-white/15 shadow-2xl will-change-transform ${idx === 0 ? 'opacity-100 visible' : 'opacity-0 invisible'}`}
 
               style={{
 

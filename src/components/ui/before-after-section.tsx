@@ -235,7 +235,6 @@ function CaseSlider({ c, lang }: { c: CaseItem; lang: 'ar' | 'en' }) {
           fill
           sizes="(max-width: 640px) 90vw, 420px"
           className="object-contain pointer-events-none"
-          priority
         />
 
         {/* Clipped Overneath: BEFORE IMAGE */}
@@ -249,7 +248,6 @@ function CaseSlider({ c, lang }: { c: CaseItem; lang: 'ar' | 'en' }) {
             fill
             sizes="(max-width: 640px) 90vw, 420px"
             className="object-contain"
-            priority
           />
         </div>
 

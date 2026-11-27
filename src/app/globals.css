@@ -212,8 +212,7 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Optimization: offload below-the-fold content while scrubbing hero video */
+/* Keep section height predictable to prevent ScrollTrigger layout jumps */
 #before-after-cases {
-  content-visibility: auto;
-  contain-intrinsic-size: 1px 1200px;
+  contain: layout style;
 }

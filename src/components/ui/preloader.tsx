@@ -16,54 +16,62 @@ export function Preloader({ videoRef, onComplete, lang = 'ar' }: PreloaderProps)
   const [isVisible, setIsVisible] = useState(true);
   const animationFrameRef = useRef<number | null>(null);
   const startTimeRef = useRef<number | null>(null);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
 
   useEffect(() => {
-    // Lock body scroll while preloader is active
+    // Briefly lock scroll during fast brand reveal (hard-capped at ~1.1s so visitors never feel stuck)
     document.body.style.overflow = 'hidden';
     startTimeRef.current = Date.now();
 
-    const minDuration = 1800; // Fast, lightweight, and ultra-smooth for mobile-first experience
+    const minDuration = 650; // Snappy luxury reveal (~0.65s - 1.1s max)
     let isVideoReady = false;
+    let completed = false;
 
     const checkVideo = () => {
-      if (videoRef?.current && videoRef.current.readyState >= 2) {
+      if (videoRef?.current && videoRef.current.readyState >= 1) {
         isVideoReady = true;
       }
     };
 
     const video = videoRef?.current;
     if (video) {
-      if (video.readyState >= 2) isVideoReady = true;
+      if (video.readyState >= 1) isVideoReady = true;
+      video.addEventListener('loadedmetadata', checkVideo);
       video.addEventListener('loadeddata', checkVideo);
       video.addEventListener('canplay', checkVideo);
     }
 
+    const finishPreloader = () => {
+      if (completed) return;
+      completed = true;
+      setProgress(100);
+      setIsFinished(true);
+      document.body.style.overflow = '';
+      if (onCompleteRef.current) onCompleteRef.current();
+      setTimeout(() => {
+        setIsVisible(false);
+      }, 360);
+    };
+
     const frame = () => {
-      if (!startTimeRef.current) return;
+      if (!startTimeRef.current || completed) return;
       const elapsed = Date.now() - startTimeRef.current;
       checkVideo();
 
-      // Smooth organic cubic easing for continuous, silky-smooth progress
       const t = Math.min(1, elapsed / minDuration);
       const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
       let calculatedProgress = Math.min(100, Math.round(eased * 100));
 
-      // If video is still pending when reaching 94%, gently pause until ready or 3.5s max
-      if (!isVideoReady && calculatedProgress > 94 && elapsed < 3500) {
-        calculatedProgress = 94;
+      // Wait briefly up to 1.1s max for video metadata if still pending
+      if (!isVideoReady && calculatedProgress > 92 && elapsed < 1100) {
+        calculatedProgress = 92;
       }
 
       setProgress(calculatedProgress);
 
-      if (calculatedProgress >= 100) {
-        setTimeout(() => {
-          setIsFinished(true);
-          document.body.style.overflow = '';
-          if (onComplete) onComplete();
-          setTimeout(() => {
-            setIsVisible(false);
-          }, 400);
-        }, 120);
+      if (calculatedProgress >= 100 || elapsed >= 1150) {
+        finishPreloader();
       } else {
         animationFrameRef.current = requestAnimationFrame(frame);
       }
@@ -75,11 +83,12 @@ export function Preloader({ videoRef, onComplete, lang = 'ar' }: PreloaderProps)
       document.body.style.overflow = '';
       if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
       if (video) {
+        video.removeEventListener('loadedmetadata', checkVideo);
         video.removeEventListener('loadeddata', checkVideo);
         video.removeEventListener('canplay', checkVideo);
       }
     };
-  }, [videoRef, onComplete]);
+  }, [videoRef]);
 
   if (!isVisible) return null;
 
@@ -104,8 +113,8 @@ export function Preloader({ videoRef, onComplete, lang = 'ar' }: PreloaderProps)
         <motion.div
           key="preloader"
           initial={{ opacity: 1 }}
-          exit={{ opacity: 0, scale: 1.02, filter: 'blur(10px)' }}
-          transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.35, ease: 'easeOut' }}
           className="fixed inset-0 z-[99999] flex flex-col items-center justify-center bg-[#040812] text-white px-4 select-none overflow-hidden"
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
         >
