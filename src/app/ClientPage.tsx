@@ -76,6 +76,8 @@ import { BeforeAfterSection } from '@/components/ui/before-after-section';
 
 import { LuxuryConditionDropdown } from '@/components/ui/luxury-condition-dropdown';
 
+import { AmbientMusicPlayer } from '@/components/ui/ambient-music-player';
+
 
 
 gsap.registerPlugin(ScrollTrigger);
@@ -2019,6 +2021,12 @@ export default function Home() {
         onComplete={() => setPreloaderDone(true)} 
 
       />
+
+
+
+      {/* 0.5 LUXURY RECEPTION AMBIENT MUSIC PLAYER */}
+
+      <AmbientMusicPlayer lang={lang} />
 
 
 
